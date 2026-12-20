@@ -1,0 +1,10 @@
+samples/*.mp4
+out/
+__pycache__/
+*.pyc
+.aws/
+.env
+infra/.tmp/
+infra/outputs.env
+demo_out/
+docs/guion_video.md

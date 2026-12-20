@@ -1,0 +1,98 @@
+<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><title>Informe final ClipCloud</title><style>
+@page{size:A4;margin:16mm 18mm 14mm 18mm}
+body{font-family:"Segoe UI",Arial,sans-serif;color:#222;font-size:10.5pt;line-height:1.45;margin:0}
+h1{font-size:19pt;margin:0 0 1mm;color:#1a1a1a}
+.kicker{font-size:8.5pt;letter-spacing:.08em;text-transform:uppercase;color:#2f4b66;font-weight:600}
+.meta{color:#555;margin:1mm 0 5mm;padding-bottom:3mm;border-bottom:2px solid #2f4b66}
+h2{font-size:12.5pt;color:#2f4b66;margin:4.5mm 0 1.8mm}
+p{margin:0 0 2.5mm;text-align:justify}
+table{width:100%;border-collapse:collapse;font-size:9.3pt;margin:2mm 0 3mm}
+th{background:#2f4b66;color:#fff;text-align:left;padding:1.8mm 2mm}
+td{border-bottom:1px solid #d5d5d5;padding:1.6mm 2mm;vertical-align:top}
+tr:nth-child(even) td{background:#f4f6f8}
+.flow{display:flex;align-items:center;gap:2mm;flex-wrap:wrap;margin:3mm 0;font-size:9pt}
+.box{border:1.5px solid #2f4b66;border-radius:3px;padding:1.5mm 2.5mm;background:#f4f6f8;text-align:center}
+.box b{display:block;color:#2f4b66}
+.arr{color:#777;font-size:12pt}
+.side{display:flex;gap:5mm;align-items:flex-start}
+.side img{width:42mm;border:1px solid #ccc}
+.fig{width:100%;border:1px solid #ddd}
+.cap{font-size:8.8pt;color:#555;margin:1mm 0 3mm}
+ul{margin:0 0 2.5mm 5mm;padding:0}
+li{margin-bottom:1mm}
+.pb{page-break-before:always}
+code{font-size:9pt;background:#f1f1f1;padding:0 1mm}
+</style></head><body>
+
+<div class="kicker">Actividad 17 · Computación distribuida y frameworks para el desarrollo de aplicaciones inteligentes</div>
+<h1>ClipCloud: informe del prototipo</h1>
+<div class="meta">Juan Sebastián Páez García (Código 2603627-7729) · Maestría, Universidad del Valle · Diciembre de 2026<br>
+Código: <b>[enlace al repositorio de GitHub]</b></div>
+
+<h2>1. Problema y solución</h2>
+<p>Los creadores de contenido graban videos largos (podcasts, transmisiones, tutoriales), pero las plataformas premian los clips cortos verticales. Elegir los mejores momentos, cortarlos y subtitularlos a mano toma horas. <b>ClipCloud</b> recibe un video largo y devuelve automáticamente los <b>3 mejores momentos</b> como clips verticales (1080×1920) con subtítulos. El procesamiento es asíncrono y distribuido en AWS: escala según la cantidad de videos en espera y no pierde trabajos si un trabajador falla.</p>
+
+<h2>2. Arquitectura implementada</h2>
+<div class="flow">
+ <div class="box"><b>S3</b>uploads/</div><span class="arr">→ evento →</span>
+ <div class="box"><b>SQS</b>fila + DLQ</div><span class="arr">→</span>
+ <div class="box"><b>ECS Fargate</b>0 a 5 trabajadores</div><span class="arr">→</span>
+ <div class="box"><b>S3</b>outputs/ (clips)</div><span class="arr">+</span>
+ <div class="box"><b>DynamoDB</b>estado</div>
+</div>
+<div class="flow">
+ <div class="box"><b>CloudWatch</b>alarmas sobre la fila</div><span class="arr">→</span>
+ <div class="box"><b>Application Auto Scaling</b>enciende / apaga tareas</div>
+ <span class="arr">&nbsp;&nbsp;·&nbsp;&nbsp;</span>
+ <div class="box"><b>ECR</b>imagen Docker del trabajador</div>
+ <div class="box"><b>CloudWatch Logs</b>registros</div>
+</div>
+<table>
+<tr><th>Servicio</th><th>Rol</th><th>Escalabilidad y tolerancia a fallas</th></tr>
+<tr><td>Amazon S3</td><td>Entrada (<code>uploads/</code>) y salida (<code>outputs/</code>)</td><td>Capacidad ilimitada; al llegar un <code>.mp4</code> envía un evento a SQS</td></tr>
+<tr><td>Amazon SQS + DLQ</td><td>Fila de trabajos</td><td>Absorbe picos; si un trabajador falla el mensaje reaparece tras 15 min; después de 3 intentos pasa a la fila de errores (DLQ)</td></tr>
+<tr><td>ECS Fargate</td><td>Ejecuta el contenedor trabajador (2 vCPU, 4 GB)</td><td>De 0 a 5 tareas en 2 zonas de disponibilidad, sin servidores que administrar</td></tr>
+<tr><td>CloudWatch + Auto Scaling</td><td>Decide cuántos trabajadores usar</td><td>+1, +3 o +5 tareas según los videos en espera; vuelve a 0 cuando la fila está vacía 3 min</td></tr>
+<tr><td>Amazon ECR</td><td>Imagen Docker versionada (código + modelos)</td><td>Todas las tareas arrancan con la misma versión</td></tr>
+<tr><td>DynamoDB</td><td>Estado de cada trabajo</td><td>Sin servidor y pago por uso</td></tr>
+</table>
+<p><b>Ajustes por el entorno AWS Academy Learner Lab:</b> se usa el rol <i>LabRole</i> para las tareas (no se pueden crear roles IAM), subredes públicas con IP pública para evitar el costo de un NAT Gateway, y el video se sube directo a S3, por lo que no se necesita balanceador. CloudFront, la API web, Cognito, Amazon Transcribe y MLflow quedan en la arquitectura objetivo (fase 2), como se definió en el reporte de la Actividad 15. La infraestructura se crea con scripts de la AWS CLI (<code>infra/setup.sh</code>, <code>infra/deploy.sh</code>), que permiten repetir el despliegue.</p>
+
+<h2 style="page-break-before:always;margin-top:0">3. Parte inteligente</h2>
+<div class="side"><div>
+<p>El trabajador (<code>worker/pipeline.py</code>) no entrena modelos: usa modelos preentrenados y reglas.</p>
+<ul>
+<li><b>Escuchar:</b> Whisper (<i>faster-whisper</i>, modelo <code>base</code>) convierte la voz en texto con marcas de tiempo.</li>
+<li><b>Dividir:</b> une frases consecutivas en ventanas de 15 a 60 s que empiezan y terminan en frases completas.</li>
+<li><b>Puntuar</b> cada ventana: <b>gancho</b> 40 % (preguntas, cifras, palabras de impacto), <b>energía</b> del audio 35 % y <b>emoción</b> 25 % (modelo de sentimiento multilingüe de Hugging Face).</li>
+<li><b>Cortar:</b> elige las 3 ventanas con mejor puntaje que no se solapan; ffmpeg las recorta a 9:16 y quema los subtítulos.</li>
+</ul>
+<p>Cada resultado incluye un <code>report.json</code> con el ranking y los puntajes, para explicar por qué se eligió cada clip. En el video de prueba, el sistema eligió los dos fragmentos con preguntas y cifras («Sabías que el 70 % de las personas no sabe cuánto gasta al mes…», puntaje 0,84, y «¿Cuánto crees que tenía al final? Más de 3 millones…», puntaje 0,92; la introducción quedó tercera con 0,39).</p>
+</div><div><img src="clip_frame.png"><div class="cap">Clip generado (1080×1920, subtítulos).</div></div></div>
+
+<h2>4. Pruebas y resultados</h2>
+<p>Las pruebas se ejecutaron en AWS Academy Learner Lab (us-east-1) con un video de 129 s en español.</p>
+<p><b>Un video:</b> el trabajo apareció en SQS 8 s después de la subida; Auto Scaling encendió un trabajador; el procesamiento tomó <b>82 s</b> y el estado <i>DONE</i> llegó a los 225 s. Tres minutos después de vaciarse la fila, el servicio volvió solo a 0 trabajadores.</p>
+<p><b>Carga de 10 videos simultáneos</b>, con dos políticas de escalado:</p>
+<table>
+<tr><th></th><th>v1: +1/+2 tareas, espera 180 s</th><th>v2: +1/+3/+5 tareas, espera 120 s</th></tr>
+<tr><td>Trabajadores máximos</td><td>4 (los dos últimos en el minuto 9)</td><td>5 (desde el minuto 4)</td></tr>
+<tr><td>Detección de la fila</td><td>3,1 min</td><td>3,1 min</td></tr>
+<tr><td><b>10 videos terminados</b></td><td><b>11,1 min</b></td><td><b>7,6 min (−31 %)</b></td></tr>
+<tr><td>Fase de procesamiento</td><td>7,0 min</td><td>3,8 min (≈3,5× frente a 1 trabajador)</td></tr>
+<tr><td>Videos perdidos o fallidos</td><td>0</td><td>0</td></tr>
+</table>
+<img class="fig" src="comparacion_escalado.png" style="width:76%;display:block;margin:0 auto">
+<div class="cap" style="text-align:center">Videos terminados en el tiempo, antes y después de ajustar la política de escalado.</div>
+<img class="fig" src="loadtest_10b.png" style="width:58%;display:block;margin:0 auto">
+<div class="cap" style="text-align:center">Prueba v2: videos en espera, en proceso y terminados (arriba) y trabajadores de ECS (abajo).</div>
+
+<h2>5. Hallazgos y conclusiones</h2>
+<ul>
+<li><b>SQS desacopla la carga del procesamiento:</b> los 10 videos esperaron en la fila sin perderse mientras no había trabajadores, y todos terminaron.</li>
+<li><b>La política de escalado importa:</b> con pasos pequeños los trabajadores llegaban cuando el lote casi terminaba. Escalar en proporción a la fila redujo el tiempo total un 31 %.</li>
+<li><b>Límites medidos:</b> la detección tarda ~3 min porque las métricas de SQS llegan a CloudWatch cada minuto, y cada tarea nueva tarda ~1 min en arrancar por la imagen de 4 GB. Mejoras posibles: métrica propia, imagen más ligera o un trabajador siempre encendido (con costo fijo).</li>
+<li><b>Costo:</b> Fargate de 2 vCPU y 4 GB cuesta ~0,10 USD por hora; cada prueba de 10 videos costó ~0,07 USD y con 0 trabajadores el sistema solo paga almacenamiento. Todas las pruebas costaron menos de 1 USD.</li>
+<li><b>Calidad de los clips:</b> los puntajes favorecen preguntas, cifras y momentos con más energía, lo que da buenos candidatos sin entrenar modelos. La fase 2 aprendería los pesos con los clips que aceptan los creadores y podría usar un modelo de lenguaje para elegir entre los mejores candidatos.</li>
+</ul>
+</body></html>
