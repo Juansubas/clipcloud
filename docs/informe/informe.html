@@ -4,7 +4,8 @@ body{font-family:"Segoe UI",Arial,sans-serif;color:#222;font-size:10.5pt;line-he
 h1{font-size:19pt;margin:0 0 1mm;color:#1a1a1a}
 .kicker{font-size:8.5pt;letter-spacing:.08em;text-transform:uppercase;color:#2f4b66;font-weight:600}
 .meta{color:#555;margin:1mm 0 5mm;padding-bottom:3mm;border-bottom:2px solid #2f4b66}
-h2{font-size:12.5pt;color:#2f4b66;margin:4.5mm 0 1.8mm}
+h2{font-size:12.5pt;color:#2f4b66;margin:4.5mm 0 1.8mm;break-after:avoid}
+table,tr,img,.side{break-inside:avoid}
 p{margin:0 0 2.5mm;text-align:justify}
 table{width:100%;border-collapse:collapse;font-size:9.3pt;margin:2mm 0 3mm}
 th{background:#2f4b66;color:#fff;text-align:left;padding:1.8mm 2mm}
@@ -31,6 +32,7 @@ Código: <b>https://github.com/juansubas/clipcloud</b></div>
 
 <h2>1. Problema y solución</h2>
 <p>Los creadores de contenido graban videos largos (podcasts, transmisiones, tutoriales), pero las plataformas premian los clips cortos verticales. Elegir los mejores momentos, cortarlos y subtitularlos a mano toma horas. <b>ClipCloud</b> recibe un video largo y devuelve automáticamente los <b>3 mejores momentos</b> como clips verticales (1080×1920) con subtítulos. El procesamiento es asíncrono y distribuido en AWS: escala según la cantidad de videos en espera y no pierde trabajos si un trabajador falla.</p>
+<p><b>Impacto:</b> quien publica un pódcast de una hora tiene que escucharlo completo para encontrar los mejores minutos, y muchos creadores pequeños no pueden pagar un editor. El espacio de búsqueda es grande: en la demo del video, una grabación de solo 129 s tuvo <b>290 fragmentos candidatos</b>, que el sistema evaluó en menos de dos minutos. Automatizar la elección, el corte y los subtítulos convierte horas de trabajo manual en minutos de procesamiento, y la nube permite atender picos (por ejemplo, varios creadores publicando a la vez) sin pagar servidores cuando no hay videos.</p>
 
 <h2>2. Arquitectura implementada</h2>
 <div class="flow">
@@ -57,8 +59,17 @@ Código: <b>https://github.com/juansubas/clipcloud</b></div>
 <tr><td>DynamoDB</td><td>Estado de cada trabajo</td><td>Sin servidor y pago por uso</td></tr>
 </table>
 <p><b>Ajustes por el entorno AWS Academy Learner Lab:</b> se usa el rol <i>LabRole</i> para las tareas (no se pueden crear roles IAM), subredes públicas con IP pública para evitar el costo de un NAT Gateway, y el video se sube directo a S3, por lo que no se necesita balanceador. CloudFront, la API web, Cognito, Amazon Transcribe y MLflow quedan en la arquitectura objetivo (fase 2), como se definió en el reporte de la Actividad 15. La infraestructura se crea con scripts de la AWS CLI (<code>infra/setup.sh</code>, <code>infra/deploy.sh</code>), que permiten repetir el despliegue.</p>
+<p><b>¿Por qué estos servicios y no otros?</b></p>
+<table>
+<tr><th>Necesidad</th><th>Elegido</th><th>Alternativa descartada</th><th>Razón</th></tr>
+<tr><td>Procesar videos con IA</td><td>ECS Fargate</td><td>AWS Lambda / EC2</td><td>Lambda corta a los 15 min y en las pruebas procesar tomó entre 0,6 y 0,9 veces la duración del video: un pódcast de 1 h no cabe. EC2 obliga a administrar servidores y pagarlos aunque no haya videos.</td></tr>
+<tr><td>Recibir picos de videos</td><td>SQS + DLQ</td><td>Llamada directa al trabajador</td><td>La fila guarda los videos mientras no hay capacidad; reintentos (visibilidad de 15 min) y DLQ tras 3 intentos sin escribir código extra.</td></tr>
+<tr><td>Guardar el estado</td><td>DynamoDB</td><td>RDS</td><td>Sin servidor encendido y pago por uso; el acceso es por clave (id del trabajo), no se necesitan consultas relacionales.</td></tr>
+<tr><td>Ajustar la capacidad</td><td>Auto Scaling sobre la fila</td><td>Número fijo de trabajadores</td><td>0 tareas sin videos (costo de cómputo 0) y hasta 5 en un pico; pasos proporcionales a la fila.</td></tr>
+<tr><td>Disponibilidad</td><td>2 zonas (us-east-1a y 1b)</td><td>1 zona</td><td>Si una zona falla, las tareas siguen en la otra; S3, SQS y DynamoDB ya replican entre zonas.</td></tr>
+</table>
 
-<h2 style="page-break-before:always;margin-top:0">3. Parte inteligente</h2>
+<h2>3. Parte inteligente</h2>
 <div class="side"><div>
 <p>El trabajador (<code>worker/pipeline.py</code>) no entrena modelos: usa modelos preentrenados y reglas.</p>
 <ul>
@@ -67,12 +78,13 @@ Código: <b>https://github.com/juansubas/clipcloud</b></div>
 <li><b>Puntuar</b> cada ventana: <b>gancho</b> 40 % (preguntas, cifras, palabras de impacto), <b>energía</b> del audio 35 % y <b>emoción</b> 25 % (modelo de sentimiento multilingüe de Hugging Face).</li>
 <li><b>Cortar:</b> elige las 3 ventanas con mejor puntaje que no se solapan; ffmpeg las recorta a 9:16 y quema los subtítulos.</li>
 </ul>
-<p>Cada resultado incluye un <code>report.json</code> con el ranking y los puntajes, para explicar por qué se eligió cada clip. En el video de prueba, el sistema eligió los dos fragmentos con preguntas y cifras («Sabías que el 70 % de las personas no sabe cuánto gasta al mes…», puntaje 0,84, y «¿Cuánto crees que tenía al final? Más de 3 millones…», puntaje 0,92; la introducción quedó tercera con 0,39).</p>
+<p>Cada resultado incluye un <code>report.json</code> con el ranking y los puntajes, para explicar por qué se eligió cada clip. En la corrida de la demo del video (23 de diciembre), de 290 candidatos el mejor fue la historia del amigo que ahorró diez mil pesos diarios (puntaje 0,88), seguido del dato «Sabías que el 70 % de las personas no sabe cuánto gasta al mes…» (0,84); la introducción, sin gancho, quedó tercera con 0,39. En una corrida anterior el mismo video dio un orden parecido con puntajes algo distintos, porque la transcripción de Whisper puede variar levemente entre ejecuciones.</p>
 </div><div><img src="clip_frame.png"><div class="cap">Clip generado (1080×1920, subtítulos).</div></div></div>
 
 <h2>4. Pruebas y resultados</h2>
 <p>Las pruebas se ejecutaron en AWS Academy Learner Lab (us-east-1) con un video de 129 s en español.</p>
 <p><b>Un video:</b> el trabajo apareció en SQS 8 s después de la subida; Auto Scaling encendió un trabajador; el procesamiento tomó <b>82 s</b> y el estado <i>DONE</i> llegó a los 225 s. Tres minutos después de vaciarse la fila, el servicio volvió solo a 0 trabajadores.</p>
+<p><b>Demo grabada (23 de diciembre):</b> partiendo de 0 trabajadores, la alarma se activó a los 138 s de la subida, el trabajador estaba procesando a los 206 s y el estado <i>DONE</i> llegó a los 315 s (5,3 min); el procesamiento tomó 117 s. La detección fue más lenta que en la primera prueba porque la fila llevaba horas inactiva y las métricas de SQS tardaron en volver a reportarse.</p>
 <p><b>Carga de 10 videos simultáneos</b>, con dos políticas de escalado:</p>
 <table>
 <tr><th></th><th>v1: +1/+2 tareas, espera 180 s</th><th>v2: +1/+3/+5 tareas, espera 120 s</th></tr>
@@ -87,7 +99,7 @@ Código: <b>https://github.com/juansubas/clipcloud</b></div>
 <img class="fig" src="loadtest_10b.png" style="width:58%;display:block;margin:0 auto">
 <div class="cap" style="text-align:center">Prueba v2: videos en espera, en proceso y terminados (arriba) y trabajadores de ECS (abajo).</div>
 
-<h2 style="page-break-before:always;margin-top:0">5. Desafíos y cómo se superaron</h2>
+<h2>5. Desafíos y cómo se superaron</h2>
 <table>
 <tr><th>Desafío</th><th>Cómo se superó</th></tr>
 <tr><td>Learner Lab no permite crear roles IAM</td><td>Las tareas de ECS usan el rol existente <i>LabRole</i> como rol de ejecución y de tarea</td></tr>
@@ -106,4 +118,12 @@ Código: <b>https://github.com/juansubas/clipcloud</b></div>
 <li><b>Costo:</b> Fargate de 2 vCPU y 4 GB cuesta ~0,10 USD por hora; cada prueba de 10 videos costó ~0,07 USD y con 0 trabajadores el sistema solo paga almacenamiento. Todas las pruebas costaron menos de 1 USD.</li>
 <li><b>Calidad de los clips:</b> los puntajes favorecen preguntas, cifras y momentos con más energía, lo que da buenos candidatos sin entrenar modelos. La fase 2 aprendería los pesos con los clips que aceptan los creadores y podría usar un modelo de lenguaje para elegir entre los mejores candidatos.</li>
 </ul>
+
+<h2>7. Preguntas esperadas y respuestas</h2>
+<p><b>¿Qué pasa si un trabajador se cae a mitad de un video?</b> El trabajador borra el mensaje de SQS solo al terminar. Si se cae, a los 15 min el mensaje vuelve a ser visible y otra tarea lo procesa desde el inicio; los resultados se escriben en la misma carpeta <code>outputs/&lt;trabajo&gt;/</code>, así que un reproceso no duplica clips. Si un video falla 3 veces pasa a la DLQ para revisarlo.</p>
+<p><b>¿Y con videos de más de 15 minutos de procesamiento?</b> Es un límite conocido del prototipo: habría que extender la visibilidad del mensaje mientras se procesa (<code>ChangeMessageVisibility</code>) o subir el tiempo de visibilidad; si no, el mensaje reaparecería antes de terminar.</p>
+<p><b>¿Cómo escalaría a cientos de videos?</b> Subiendo el máximo de tareas (5 es un límite elegido por los créditos del Learner Lab) y manteniendo el escalado proporcional a la fila. La fila no tiene límite práctico de mensajes, así que los videos esperan sin perderse.</p>
+<p><b>¿Cómo se reduciría la espera de ~3 min antes de arrancar?</b> Con una métrica propia publicada al llegar el video (sin esperar el ciclo de métricas de SQS), con una imagen más liviana, o dejando un trabajador siempre encendido a cambio de un costo fijo (~0,10 USD por hora).</p>
+<p><b>¿Cómo sabes que los clips elegidos son buenos?</b> No hay datos etiquetados para medir precisión; por eso el puntaje es explicable (<code>report.json</code>) y en la prueba eligió los fragmentos con historia y cifras por encima de la introducción. La validación real sería con creadores: medir qué clips aceptan y aprender los pesos (fase 2).</p>
+<p><b>¿Cuánto costaría en producción?</b> Con 2 vCPU y 4 GB, Fargate cuesta ~0,10 USD por hora; como procesar toma entre 0,6 y 0,9 veces la duración del video, una hora de pódcast costaría del orden de 0,06–0,09 USD de cómputo, más almacenamiento en S3.</p>
 </body></html>
