@@ -3,7 +3,7 @@
 **De un video largo a clips cortos verticales con subtítulos, de forma automática y distribuida en AWS.**
 
 Proyecto final de *Computación Distribuida y Frameworks para el Desarrollo de Aplicaciones Inteligentes*
-(Maestría, Universidad del Valle, 2026) — Juan Sebastián Páez García.
+(Maestría Virtual en Computación para el Desarrollo de Aplicaciones Inteligentes, Universidad del Valle, 2026) — Juan Sebastián Páez García.
 
 ## El problema
 
